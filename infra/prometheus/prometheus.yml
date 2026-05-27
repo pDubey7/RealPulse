@@ -1,0 +1,21 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: 'realpulse-services'
+    metrics_path: '/actuator/prometheus'
+    static_configs:
+      - targets:
+          - 'discovery-service:8761'
+          - 'auth-service:8081'
+          - 'incident-service:8082'
+          - 'analytics-service:8083'
+          - 'notification-service:8084'
+          - 'gateway-service:8080'
+        labels:
+          platform: 'realpulse'
+
+  - job_name: 'prometheus'
+    static_configs:
+      - targets: ['localhost:9090']

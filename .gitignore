@@ -1,0 +1,21 @@
+# Java / Maven
+target/
+*.class
+*.jar
+!.mvn/wrapper/maven-wrapper.jar
+
+# Node / Vite
+node_modules/
+dist/
+*.local
+
+# Env (the committed .env holds demo defaults; ignore local overrides)
+.env.local
+**/.env.local
+
+# IDE / OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+*.log

@@ -1,0 +1,54 @@
+server:
+  port: 8082
+
+spring:
+  application:
+    name: incident-service
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/incident_db}
+    username: ${DB_USER:realpulse}
+    password: ${DB_PASSWORD:realpulse_pwd}
+    driver-class-name: org.postgresql.Driver
+  jpa:
+    hibernate:
+      ddl-auto: update
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+    open-in-view: false
+  sql:
+    init:
+      mode: always
+      continue-on-error: true
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:29092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+
+realpulse:
+  jwt:
+    secret: ${JWT_SECRET:cmVhbHB1bHNlLXN1cGVyLXNlY3JldC1qd3Qta2V5LTI1Ni1iaXQtbWluaW11bS1jaGFuZ2UtbWU=}
+  cache:
+    ttl-seconds: 30
+
+eureka:
+  client:
+    service-url:
+      defaultZone: ${EUREKA_URI:http://localhost:8761/eureka}
+  instance:
+    prefer-ip-address: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,metrics
+  endpoint:
+    health:
+      show-details: always
