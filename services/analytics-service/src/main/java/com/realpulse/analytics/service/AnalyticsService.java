@@ -1,6 +1,7 @@
 package com.realpulse.analytics.service;
 
 import com.realpulse.analytics.domain.IncidentRecord;
+import com.realpulse.analytics.repository.AlertRecordRepository;
 import com.realpulse.analytics.repository.IncidentRecordRepository;
 import org.springframework.cache.annotation.Cacheable;
 import org.springframework.stereotype.Service;
@@ -17,11 +18,15 @@ import java.util.stream.Collectors;
 public class AnalyticsService {
 
     private static final double CLUSTER_RADIUS_M = 500.0;
+    /** The live heatmap covers recent incidents only, so its cost tracks the window, not all history. */
+    private static final Duration HEATMAP_WINDOW = Duration.ofDays(7);
 
     private final IncidentRecordRepository repo;
+    private final AlertRecordRepository alerts;
 
-    public AnalyticsService(IncidentRecordRepository repo) {
+    public AnalyticsService(IncidentRecordRepository repo, AlertRecordRepository alerts) {
         this.repo = repo;
+        this.alerts = alerts;
     }
 
     // ---------------------------------------------------------------- //
@@ -30,9 +35,7 @@ public class AnalyticsService {
     @Cacheable(value = "analytics:heatmap", key = "#city == null ? 'ALL' : #city.toLowerCase()")
     @Transactional(readOnly = true)
     public Map<String, Object> heatmap(String city) {
-        List<IncidentRecord> records = (city == null || city.isBlank())
-                ? repo.findAll()
-                : repo.findByCityIgnoreCase(city);
+        List<IncidentRecord> records = filterRecords(city, Instant.now().minus(HEATMAP_WINDOW));
 
         List<Map<String, Object>> features = new ArrayList<>();
         boolean[] used = new boolean[records.size()];
@@ -119,6 +122,9 @@ public class AnalyticsService {
         out.put("period", period);
         out.put("total", records.size());
         out.put("criticalActive", criticalActive);
+        out.put("alertsDispatched", (city == null || city.isBlank())
+                ? alerts.countByDispatchedAtAfter(cutoff)
+                : alerts.countByCityIgnoreCaseAndDispatchedAtAfter(city, cutoff));
         out.put("byType", byType);
         out.put("bySeverity", bySeverity);
         out.put("byStatus", byStatus);

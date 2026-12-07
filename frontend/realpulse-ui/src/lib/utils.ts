@@ -48,6 +48,11 @@ export const CITY_CENTER: Record<string, [number, number]> = {
 
 export const CITIES = Object.keys(CITY_CENTER);
 
+/** Same slug rule as notification-service: "New Delhi" -> "new-delhi"; no city -> "all". */
+export function citySlug(city?: string): string {
+  return city ? city.trim().toLowerCase().replace(/\s+/g, '-') : 'all';
+}
+
 export function timeAgo(iso: string): string {
   const then = new Date(iso).getTime();
   const diff = Math.max(0, Date.now() - then);

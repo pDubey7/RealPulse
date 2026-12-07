@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Bar,
@@ -11,11 +12,11 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Activity, AlertTriangle, CheckCircle2, TrendingUp } from 'lucide-react';
+import { Activity, AlertTriangle, BellRing, CheckCircle2, TrendingUp } from 'lucide-react';
 import { useIncidents, useStats, useTrending } from '../hooks/useData';
 import { useWebSocket } from '../hooks/useWebSocket';
-import { CITIES, SEVERITY_COLOR, TYPE_LABEL, timeAgo } from '../lib/utils';
-import type { Incident, IncidentType } from '../lib/types';
+import { CITIES, SEVERITY_COLOR, TYPE_LABEL, citySlug, timeAgo } from '../lib/utils';
+import type { Incident, IncidentType, LiveEnvelope, StatsResponse, TrendingZone } from '../lib/types';
 import { SeverityBadge } from '../components/ui/Badges';
 import { Skeleton } from '../components/ui/Skeleton';
 
@@ -36,6 +37,7 @@ export default function Dashboard() {
   const { data: trending } = useTrending();
   const { data: incidentsData } = useIncidents({ city, size: 200 });
   const [live, setLive] = useState<Incident[]>([]);
+  const qc = useQueryClient();
 
   useWebSocket(
     useMemo(
@@ -47,8 +49,25 @@ export default function Dashboard() {
             setLive((prev) => [inc, ...prev].slice(0, 12));
           },
         },
+        {
+          // Stats for all three periods of the selected scope, pushed after every change.
+          destination: `/topic/stats/${citySlug(city)}`,
+          onMessage: (body) => {
+            const env = body as LiveEnvelope<Record<string, StatsResponse>>;
+            Object.entries(env.data).forEach(([p, s]) =>
+              qc.setQueryData(['analytics', 'stats', city ?? 'ALL', p], s),
+            );
+          },
+        },
+        {
+          destination: '/topic/trending',
+          onMessage: (body) => {
+            const env = body as LiveEnvelope<TrendingZone[]>;
+            qc.setQueryData(['analytics', 'trending'], env.data);
+          },
+        },
       ],
-      [],
+      [city, qc],
     ),
   );
 
@@ -115,7 +134,7 @@ export default function Dashboard() {
       </div>
 
       {/* stat row */}
-      <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-4">
+      <div className="mb-6 grid grid-cols-2 gap-4 lg:grid-cols-5">
         <MetricCard
           icon={Activity}
           label="Total Incidents"
@@ -138,6 +157,14 @@ export default function Dashboard() {
           value={resolvedRate}
           suffix="%"
           accent="#22FFA7"
+          trend="up"
+          loading={isLoading}
+        />
+        <MetricCard
+          icon={BellRing}
+          label="Alerts Dispatched"
+          value={stats?.alertsDispatched ?? 0}
+          accent="#B388FF"
           trend="up"
           loading={isLoading}
         />

@@ -1,0 +1,15 @@
+{
+  "name": "realpulse-metrics",
+  "private": true,
+  "type": "module",
+  "description": "Reproducible measurements behind docs/METRICS.md",
+  "scripts": {
+    "latency": "node metrics.mjs latency",
+    "cache": "node metrics.mjs cache",
+    "zero-polling": "node metrics.mjs zero-polling"
+  },
+  "dependencies": {
+    "@stomp/stompjs": "^7.0.0",
+    "puppeteer-core": "^24.0.0"
+  }
+}

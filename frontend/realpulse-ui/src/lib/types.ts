@@ -67,6 +67,7 @@ export interface StatsResponse {
   period: string;
   total: number;
   criticalActive: number;
+  alertsDispatched?: number;
   byType: Record<string, number>;
   bySeverity: Record<string, number>;
   byStatus: Record<string, number>;
@@ -97,4 +98,13 @@ export interface HeatmapFeature {
 export interface HeatmapCollection {
   type: 'FeatureCollection';
   features: HeatmapFeature[];
+}
+
+/** Envelope pushed by notification-service for analytics topics. */
+export interface LiveEnvelope<T> {
+  incidentId: number;
+  city: string;
+  trigger: string;
+  computedAt: string;
+  data: T;
 }

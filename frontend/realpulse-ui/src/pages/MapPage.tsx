@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { MapContainer, Marker, TileLayer, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet.heat';
@@ -8,6 +9,7 @@ import { useHeatmap, useIncidents } from '../hooks/useData';
 import { useWebSocket } from '../hooks/useWebSocket';
 import {
   CITIES,
+  citySlug,
   SEVERITY_COLOR,
   TYPE_ICON,
   TYPE_LABEL,
@@ -15,6 +17,7 @@ import {
 } from '../lib/utils';
 import type {
   HeatmapCollection,
+  LiveEnvelope,
   Incident,
   IncidentType,
   Severity,
@@ -82,6 +85,7 @@ export default function MapPage() {
   });
   const { data: heatmap } = useHeatmap(cityFilter);
 
+  const qc = useQueryClient();
   useWebSocket(
     useMemo(
       () => [
@@ -102,8 +106,17 @@ export default function MapPage() {
             }, 6000);
           },
         },
+        {
+          // Live heatmap: analytics recomputes the city's clusters on every event
+          // and notification-service pushes them here, so the layer never polls.
+          destination: `/topic/heatmap/${citySlug(cityFilter)}`,
+          onMessage: (body) => {
+            const env = body as LiveEnvelope<HeatmapCollection>;
+            qc.setQueryData(['analytics', 'heatmap', cityFilter ?? 'ALL'], env.data);
+          },
+        },
       ],
-      [],
+      [cityFilter, qc],
     ),
   );
 

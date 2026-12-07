@@ -72,7 +72,7 @@ export function useStats(city: string | undefined, period: string) {
       });
       return data;
     },
-    refetchInterval: 30000,
+    // No refetch timer: updates arrive over WebSocket (/topic/stats/*).
   });
 }
 
@@ -95,6 +95,6 @@ export function useTrending() {
       const { data } = await api.get<TrendingZone[]>('/analytics/trending');
       return data;
     },
-    refetchInterval: 60000,
+    // No refetch timer: updates arrive over WebSocket (/topic/trending).
   });
 }
