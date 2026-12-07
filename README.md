@@ -44,7 +44,9 @@ Urban emergency response is broken in three ways:
 - **Slow** — manual triage happens while incidents escalate in real time
 - **One-directional** — citizens on the scene have no fast channel to report what they see
 
-RealPulse fixes all three. Citizens and simulated IoT sources report incidents through a unified API. Events stream through Kafka to analytics and notification services within milliseconds. A dark-ops React dashboard renders a live map, animated analytics, and a streaming incident feed over WebSockets — with no polling, no page refreshes, and no delay.
+RealPulse fixes all three. Citizens and simulated IoT sources report incidents through a unified API. Events stream through Kafka to analytics and notification services within milliseconds. A dark-ops React dashboard renders a live map, animated analytics, and a streaming incident feed over WebSockets — heatmap, stats and trending zones are pushed too, so nothing polls and nothing needs a refresh.
+
+Measured numbers (latency vs. polling, cache hit vs. miss on 500k incidents) and how they were measured: **[docs/METRICS.md](docs/METRICS.md)**.
 
 ---
 
@@ -135,23 +137,38 @@ The database is seeded with **50 realistic incidents across Mumbai, Delhi, and B
 
 ### Event Flow
 
+Two Kafka pipelines. The browser loads data over REST once; after that every change is pushed.
+
 ```
 POST /api/incidents
-  └─▶ incident-service  ──persists──▶  incident_db (PostgreSQL)
-         │
-         └──publishes──▶  Kafka: incident.created
+  └─▶ incident-service ──persists──▶ incident_db, evicts the list cache
+         └──publishes──▶ Kafka: incident.created  (key = incident id)
                               │
-              ┌───────────────┴───────────────┐
-              ▼                               ▼
-     analytics-service               notification-service
-     updates heatmap + stats         broadcasts to WebSocket
-     caches in Redis (60s TTL)       /topic/incidents
-              │                      /topic/alerts/{city}
-              ▼                               │
-     GET /api/analytics/*                     ▼
-     returns in < 5ms (cache hit)    React feed + map update
-                                     within ~1–2 seconds
+              ┌───────────────┴────────────────────┐
+              ▼                                    ▼
+     analytics-service                    notification-service
+     1. upserts its read model            1. pushes the incident  ─▶ /topic/incidents
+        (analytics_db)                    2. HIGH / CRITICAL only:
+     2. clears its Redis caches,             pushes ─▶ /topic/alerts/{city}
+        recomputes heatmap, stats            saves to the recent-alert list (Redis)
+        and trending (re-caching them)       publishes ─▶ Kafka: alert.dispatched
+     3. publishes ─▶ Kafka:                              │
+        analytics.computed (key = city)                  │
+              │                                          ▼
+              │                           analytics-service  (pipeline 2)
+              │                           records it in alert_records,
+              │                           recomputes, publishes analytics.computed
+              ▼
+     notification-service relays analytics.computed over WebSocket:
+       /topic/heatmap/{city}, /topic/heatmap/all
+       /topic/stats/{city},   /topic/stats/all      (24h / 7d / 30d, incl. alertsDispatched)
+       /topic/trending
+              │
+              ▼
+     React writes each push straight into its query cache (no refetch timers)
 ```
+
+Measured on a laptop ([docs/METRICS.md](docs/METRICS.md)): incident → heatmap on screen **p50 41 ms, p99 221 ms** over 220 events, versus **p50 15.5 s, p99 29.4 s** with the previous 30-second polling. With 500k incidents in the database the push takes **~1.2 s p50, 1.7 s p99**, because the recompute after each event covers the 30-day window.
 
 ---
 
@@ -163,7 +180,7 @@ POST /api/incidents
 | Backend framework | Spring Boot 3.2, Spring Cloud 2023.0 |
 | API gateway | Spring Cloud Gateway |
 | Service discovery | Netflix Eureka |
-| Security | Spring Security 6, JWT (HS256, jjwt), BCrypt |
+| Security | Spring Security 6, JWT (HS512 via jjwt), BCrypt |
 | Messaging | Apache Kafka 7.5 + Zookeeper |
 | Cache | Redis 7 |
 | Databases | PostgreSQL 16 — one schema per service |
@@ -186,9 +203,9 @@ POST /api/incidents
 | `discovery-service` | 8761 | Eureka registry — all services register here on startup |
 | `auth-service` | 8081 | Registration, login, JWT issuance, token refresh rotation, BCrypt |
 | `incident-service` | 8082 | Incident CRUD, Kafka publishing, Redis-cached listing, seed runner |
-| `analytics-service` | 8083 | Kafka consumer; heatmap clustering, city stats, trending zones — Redis cached |
-| `notification-service` | 8084 | Kafka consumer; WebSocket broadcast + per-city alerts; recent alert history in Redis |
-| `gateway-service` | 8080 | Edge routing, JWT enforcement, Redis rate limiting (100 req/min/IP), CORS |
+| `analytics-service` | 8083 | Consumes `incident.*` and `alert.dispatched`; heatmap clustering (last 7 days), city stats, trending zones — Redis cached; publishes `analytics.computed` after every change |
+| `notification-service` | 8084 | Consumes `incident.created` and `analytics.computed`; WebSocket push of incidents, per-city alerts, heatmap, stats and trending; publishes `alert.dispatched`; recent alert history in Redis |
+| `gateway-service` | 8080 | Edge routing, JWT enforcement, Redis rate limiting (token bucket: burst of 100, then 2 req/s = 120/min, keyed by the caller's IP — behind nginx that is the proxy's IP, so all browser users share one bucket), CORS |
 | `frontend` | 3000 | Nginx serving the React build; proxies `/api` and `/ws` to the gateway |
 
 ---
@@ -229,7 +246,7 @@ All routes are exposed through the gateway at `http://localhost:8080`. The UI ca
 | Method | Endpoint | Auth | Description |
 |---|---|---|---|
 | `GET` | `/api/notifications/recent?limit=20` | public | Last N dispatched alerts from Redis list |
-| `WS` | `/ws` (SockJS + STOMP) | public | Topics: `/topic/incidents`, `/topic/alerts/{city}` |
+| `WS` | `/ws` (SockJS + STOMP) | public | Topics: `/topic/incidents`, `/topic/alerts/{city}`, `/topic/heatmap/{city\|all}`, `/topic/stats/{city\|all}`, `/topic/trending`. `{city}` is the lower-cased name with spaces as `-` |
 
 > **Auth policy:** browsing (GET incidents, all analytics, notifications, WebSocket) is public so the dashboard works without login. Writing/mutating requires a valid JWT; soft-delete additionally requires the `OFFICIAL` role.
 
@@ -300,7 +317,7 @@ All configuration is in the root `.env` file. Override any value before `docker 
 
 | Variable | Default | Description |
 |---|---|---|
-| `JWT_SECRET` | `(256-bit hex)` | HS256 signing key — change before any public deployment |
+| `JWT_SECRET` | *(set in `.env`)* | HMAC signing key — change before any public deployment. jjwt picks the algorithm from the key length: 512 bits or more (64+ ASCII chars) gives **HS512**, which is what the configured key produces |
 | `JWT_ACCESS_TTL_MS` | `900000` | Access token lifetime (15 min) |
 | `JWT_REFRESH_TTL_MS` | `604800000` | Refresh token lifetime (7 days) |
 | `POSTGRES_PASSWORD` | `realpulse` | Shared Postgres password across all three DBs |
@@ -326,8 +343,11 @@ No API token required. The map renders correctly for every person who visits you
 **Why idempotent seed runners instead of SQL init scripts?**
 BCrypt password hashes and Hibernate-managed schemas can't be reliably produced by a static SQL `INSERT`. The application runner checks whether data exists before inserting, and also republishes seeded incidents to Kafka so the analytics and notification services hydrate correctly on first boot.
 
+**Why push recomputed analytics instead of letting the dashboard poll?**
+Polling every 30 s meant a new incident took 15 s on average (up to 30 s) to show up in stats. Now analytics recomputes the affected views once per event and pushes them, so every open dashboard updates within tens of milliseconds on the demo data and the Redis cache is warm again for the next REST load. The cost: the recompute runs on the consumer thread for every event, so with a large 30-day window it takes about a second and bursts queue up. The next step would be debouncing per city or keeping counters incrementally. See [docs/METRICS.md](docs/METRICS.md).
+
 **Consumer group design**
-`analytics-service` reads from `earliest` offset — it needs to build the full stats projection from historical data. `notification-service` reads from `latest` — it only cares about new live alerts, not replay.
+`analytics-service` reads from `earliest` offset — it needs to build the full stats projection from historical data. `notification-service` reads from `latest` — it only cares about new live alerts, not replay. Both groups also consume the second pipeline's topics: notification relays `analytics.computed`, analytics records `alert.dispatched`.
 
 ---
 
@@ -338,6 +358,10 @@ realpulse/
 ├── .env                          # All environment configuration
 ├── docker-compose.yml            # 15-container orchestration
 ├── README.md
+├── docs/
+│   └── METRICS.md                # Measured latency / cache numbers and how to reproduce them
+├── scripts/
+│   └── metrics/                  # Latency, cache and zero-polling measurement scripts
 │
 ├── services/
 │   ├── discovery-service/        # Eureka server
@@ -349,10 +373,10 @@ realpulse/
 │   ├── incident-service/         # Core CRUD + Kafka producer
 │   │   ├── Dockerfile
 │   │   └── src/
-│   ├── analytics-service/        # Kafka consumer + heatmap engine
+│   ├── analytics-service/        # Kafka consumer/producer + heatmap engine
 │   │   ├── Dockerfile
 │   │   └── src/
-│   ├── notification-service/     # Kafka consumer + WebSocket
+│   ├── notification-service/     # Kafka consumer/producer + WebSocket
 │   │   ├── Dockerfile
 │   │   └── src/
 │   └── gateway-service/          # Edge proxy + security
@@ -391,10 +415,10 @@ This project was built to showcase production-grade engineering decisions across
 
 - **Event-driven microservices** — decoupled services communicating via Kafka with stable consumer groups, offset management, and graceful replay
 - **API gateway pattern** — single entry point with JWT validation, Redis-backed rate limiting, and load-balanced routing via Eureka
-- **Caching strategy** — multi-TTL Redis cache with namespace isolation and write-through invalidation
-- **Real-time architecture** — WebSocket push over STOMP, eliminating polling entirely
+- **Caching strategy** — multi-TTL Redis cache with namespace isolation; writes evict, and analytics recomputes and re-caches its views after every event (hit vs. miss: 86–99% faster at p50 on 500k incidents, [measured](docs/METRICS.md))
+- **Real-time architecture** — WebSocket push over STOMP for incidents, alerts, heatmap, stats and trending, eliminating polling entirely
 - **Resilient startup** — Docker healthchecks on every infrastructure service with ordered `depends_on` chains
-- **Frontend performance** — code-split vendor chunks, skeleton loaders, TanStack Query background refresh, `prefers-reduced-motion` support, full mobile responsiveness
+- **Frontend performance** — code-split vendor chunks, skeleton loaders, TanStack Query cache fed by WebSocket pushes, `prefers-reduced-motion` support, full mobile responsiveness
 
 ---
 
